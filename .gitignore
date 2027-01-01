@@ -1,0 +1,17 @@
+.DS_Store
+*.app/
+*.dSYM/
+*.dmg
+*.icns
+*.iconset/
+__pycache__/
+Spiral/cache/
+Spiral/cases/
+Spiral/Fake.swift
+Spiral/sim
+Spiral/round
+Spiral/*[Tt]ests
+Spiral/*.pdf
+*.bin
+*.cdi
+*.cue
