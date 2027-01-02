@@ -133,7 +133,7 @@ func targets()->[String:String] {
 struct Drive:Identifiable,Equatable {
     var id:String,name:String,product:String,target:String,speeds:[Int],free:Int,blank:Bool
     var bsd="", appendable=false, next = -1, used=0, sessions=0, recorded=0, mode2=false, isCD=false, burnfree=false
-    var trayOpen=false, occupied=false
+    var trayOpen=false, occupied=false, empty=false
     var audioStarts=[Int]()
     var resume:Bool {
         isCD && !blank && appendable && sessions==1 && recorded>0 &&
@@ -162,6 +162,7 @@ struct Drive:Identifiable,Equatable {
             item.burnfree=caps?[DRDeviceCanUnderrunProtectCDKey] as? Bool ?? false
             item.trayOpen=status[DRDeviceIsTrayOpenKey] as? Bool ?? false
             item.occupied=(status[DRDeviceMediaStateKey] as? String)==DRDeviceMediaStateMediaPresent
+            item.empty=(status[DRDeviceMediaStateKey] as? String)==DRDeviceMediaStateNone
             item.isCD=cdr
             item.bsd=media?[DRDeviceMediaBSDNameKey] as? String ?? ""
             item.appendable=media?[DRDeviceMediaIsAppendableKey] as? Bool ?? false
@@ -206,7 +207,133 @@ func match(_ s:String,_ pattern:String)->[String] {
         guard let r=Range(m.range(at:1),in:s) else{return nil};return String(s[r])
     }
 }
+// A polling refresh, a speed change or opening a different image must not
+// re-enable a failed recovery. A transient "unknown" is not a disc change.
+struct RecoveryGate {
+    private var stops=[String:LocalLine]()
+    private var emptySince=[String:Date]()
+    func reason(_ d:Drive?)->LocalLine? {
+        guard let d=d else{return nil}
+        return stops[d.id]
+    }
+    mutating func block(_ d:Drive,_ line:LocalLine) {
+        stops[d.id]=line
+        emptySince[d.id]=nil
+    }
+    mutating func observe(_ list:[Drive],now:Date=Date()) {
+        for id in Array(stops.keys) {
+            guard let d=list.first(where:{$0.id==id}) else {emptySince[id]=nil;continue}
+            if d.empty && !d.occupied {
+                if emptySince[id]==nil {emptySince[id]=now}
+            } else {emptySince[id]=nil}
+            if d.trayOpen || d.blank || (emptySince[id].map{now.timeIntervalSince($0)>=3} ?? false) {
+                stops[id]=nil;emptySince[id]=nil
+            }
+        }
+    }
+}
+// The IOMedia entry is scoped to one insertion. A drive path, disc size or
+// disk number can all be reused when another CD is inserted. Never use one
+// of those, or a sample of the contents, to identify a previously checked CD.
+struct MediumIdentity: Codable,Equatable {
+    let boot:String, entry:UInt64
+    private static let bootSession:String = {
+        var size=0
+        if sysctlbyname("kern.bootsessionuuid",nil,&size,nil,0)==0, size>1,size<256 {
+            var bytes=[CChar](repeating:0,count:size)
+            if sysctlbyname("kern.bootsessionuuid",&bytes,&size,nil,0)==0,
+               let uuid=UUID(uuidString:String(cString:bytes)) {return uuid.uuidString}
+        }
+        // If the boot UUID is unavailable, allow reuse in this process only.
+        return UUID().uuidString
+    }()
+    static func current(_ d:Drive)->Self? {
+        guard d.resume,!d.trayOpen,!d.empty,!d.id.isEmpty,!d.bsd.isEmpty,
+              let matching=IOBSDNameMatching(kIOMainPortDefault,0,d.bsd) else{return nil}
+        let media=IOServiceGetMatchingService(kIOMainPortDefault,matching)
+        guard media != 0 else{return nil}
+        defer{IOObjectRelease(media)}
+        var path=[CChar](repeating:0,count:4096), entry:UInt64=0
+        guard IOObjectConformsTo(media,"IOMedia") != 0,
+              IORegistryEntryGetPath(media,kIOServicePlane,&path)==KERN_SUCCESS,
+              String(cString:path).hasPrefix(d.id+"/"),
+              IORegistryEntryGetRegistryEntryID(media,&entry)==KERN_SUCCESS,entry != 0 else{return nil}
+        return Self(boot:bootSession,entry:entry)
+    }
+}
+
+struct SessionProof:Codable,Equatable {
+    let medium:MediumIdentity
+    let drive:String,target:String,product:String
+    let next:Int,free:Int,used:Int,recorded:Int
+    let audio:[Int],layout:[[Int]],hashes:[Data]
+    let sao:Bool
+    init(_ d:Drive,_ p:Prepared,_ id:MediumIdentity) {
+        medium=id;drive=d.id;target=d.target;product=d.product
+        next=d.next;free=d.free;used=d.used;recorded=d.recorded;audio=d.audioStarts
+        hashes=p.hashes;sao=p.plan.saoData
+        layout=p.plan.tracks.map{[$0.mode,$0.session,$0.lba,$0.count,$0.padding,$0.gap]}
+    }
+}
+
+// Only metadata and SHA-256 fingerprints, never a game, path to an image,
+// or a write authorization. One atomic record per drive, bounded across discs.
+final class VerificationCache {
+    static let shared=VerificationCache(folder:FileManager.default.urls(for:.cachesDirectory,in:.userDomainMask).first?.appendingPathComponent("local.spiral.DiscWriter/verified-v1"))
+    let folder:URL?
+    let identify:(Drive)->MediumIdentity?
+    private var memory=[String:SessionProof]()
+    private let lock=NSLock()
+    init(folder:URL?,identify:@escaping (Drive)->MediumIdentity?=MediumIdentity.current) {
+        self.folder=folder;self.identify=identify
+    }
+    private func file(_ d:Drive)->URL? {
+        let key=SHA256.hash(data:Data(d.id.utf8)).map{String(format:"%02x",$0)}.joined()
+        return folder?.appendingPathComponent(key+".json")
+    }
+    func snapshot(_ d:Drive,_ p:Prepared)->SessionProof? {
+        guard d.resume,!d.empty,!d.trayOpen,d.recorded==p.plan.tracks.count-1,
+              d.next==p.plan.second,d.free>=p.plan.blocks-d.next,
+              d.issue(p.plan,speed:d.speeds.first ?? 0)==nil,
+              let id=identify(d) else{return nil}
+        return SessionProof(d,p,id)
+    }
+    func lookup(_ d:Drive,_ p:Prepared)->SessionProof? {
+        guard let expected=snapshot(d,p) else{return nil}
+        lock.lock();defer{lock.unlock()}
+        if let backup=memory[d.id] {return expected==backup ? expected:nil}
+        guard let url=file(d),let raw=try? Data(contentsOf:url),raw.count<65536,
+              let saved=try? JSONDecoder().decode(SessionProof.self,from:raw),saved==expected else{return nil}
+        return expected
+    }
+    @discardableResult func save(_ proof:SessionProof,_ d:Drive)->Bool {
+        lock.lock();defer{lock.unlock()}
+        memory[d.id]=proof
+        guard let folder=folder,let url=file(d) else{return false}
+        do {
+            try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
+            try JSONEncoder().encode(proof).write(to:url,options:.atomic)
+            memory[d.id]=nil
+            return true
+        } catch {return false}
+    }
+    func forget(_ d:Drive) {
+        lock.lock();defer{lock.unlock()}
+        memory[d.id]=nil
+        if let url=file(d) {try? FileManager.default.removeItem(at:url)}
+    }
+}
+
 final class Writer {
+    var cache=VerificationCache.shared
+    var reuse:SessionProof?
+    private(set) var verifiedSession:SessionProof?
+    private func requireProof(_ proof:SessionProof,_ now:Drive) throws {
+        try require(cache.lookup(now,prepared)==proof,
+                    "Cambió el disco o venció la comprobación. Verificá la sesión 1 para continuar.",
+                    "Disc changed or verification expired. Verify session 1 to continue.")
+    }
+    private(set) var recoveryStop:LocalLine?
     let d:Drive,speed:Int,prepared:Prepared,progress:Feedback
     var log="",started=false,closed=false,verify=true,eject=false,verified=false,ejected=false
     var stepLine=LocalLine("Controles previos"),ejectLine=LocalLine("")
@@ -223,7 +350,25 @@ final class Writer {
     init(_ drive:Drive,_ rate:Int,_ p:Prepared,_ feedback:@escaping Feedback) {
         d=drive;speed=rate;prepared=p;progress=feedback
         trace(L("\(p.plan.title) · \(p.plan.method) · \(rate)× · LBA esperado \(p.plan.second) · \(p.plan.blocks) sectores\n\(drive.summary)","\(p.plan.title) · \(p.plan.method) · \(rate)× · expected LBA \(p.plan.second) · \(p.plan.blocks) sectors\n\(drive.summary)"))
+        if p.plan.original.last!.count != p.plan.tracks.last!.count {
+            trace(L("Se validaron dos sectores XA de cierre. TAO aporta el cierre de la segunda sesión. La imagen se conserva completa.","Two XA closing sectors validated. TAO supplies the second session run-out. The source image is unchanged."))
+        }
         if p.plan.saoData {trace(L("Sesión 1 SAO · XA 2352 · \(p.plan.tracks[0].count) sectores íntegros · sesión 2 TAO · \(p.plan.tracks[1].count) sectores de datos.","Session 1 SAO · XA 2352 · \(p.plan.tracks[0].count) intact sectors · session 2 TAO · \(p.plan.tracks[1].count) data sectors."))}
+    }
+    func checkReadOutput(_ text:String,exit:Int32) throws {
+        let lower=text.lowercased()
+        guard lower.contains("not corrected") || lower.contains("could not be read correctly") else {return}
+        let sector=match(lower,"error on sector +([0-9]+) +not corrected").first
+        let es=sector.map{"Sector \($0) ilegible"} ?? "Lectura incompleta"
+        let en=sector.map{"Sector \($0) unreadable"} ?? "Incomplete read"
+        trace("readcd · \(exit) · "+L(es,en))
+        if d.resume && !started {
+            cache.forget(d)
+            let failure=Problem("\(es) en la sesión 1. No se grabó la sesión 2. El CD-R no se puede sobrescribir. Expulsalo y revisalo o usá otro.","\(en) in session 1. Session 2 was not written. CD-Rs cannot be overwritten. Eject and inspect this disc or use another.")
+            recoveryStop=failure.line
+            throw failure
+        }
+        throw Problem(es,en)
     }
     @discardableResult func run(_ args:[String],_ read:Bool=false,_ stage:String="") throws ->String {
         let proc=Process(),pipe=Pipe()
@@ -234,7 +379,7 @@ final class Writer {
         proc.standardInput=FileHandle.nullDevice;proc.standardOutput=pipe;proc.standardError=pipe
         trace("\(step) · \(proc.executableURL!.lastPathComponent) \((proc.arguments ?? []).joined(separator:" "))")
         try proc.run()
-        var result=""
+        var result="",lastPercent = -1
         while true {
             let chunk=pipe.fileHandleForReading.availableData
             if chunk.isEmpty {break}
@@ -243,11 +388,21 @@ final class Writer {
             if !stage.isEmpty,let row=s.components(separatedBy:.newlines).last(where:{$0.contains("MB written") || $0.contains("Fixating") || $0.contains("addr:")}) {
                 if read,let addr=match(row,"addr: +([0-9]+)").last.flatMap(Int.init),let range=args.first?.dropFirst(8).split(separator:"-").compactMap({Int($0)}),range.count==2,range[1]>range[0] {
                     let rate=min(1,max(0,Double(addr-range[0])/Double(range[1]-range[0])))
-                    progress(stage+" · "+String(Int(rate*100))+" %",rate)
+                    let percent=Int(rate*100)
+                    if percent != lastPercent {
+                        lastPercent=percent
+                        progress(stage+" · "+String(percent)+" %",rate)
+                    }
                 } else {progress(stage+" · "+String(row.prefix(65)),-1)}
             }
         }
-        proc.waitUntilExit();log+="\n"+(stage.isEmpty ? args.joined(separator:" ") : stage)+L(" · salida ")+String(proc.terminationStatus)+"\n"+result+"\n"
+        proc.waitUntilExit()
+        // Retain all errors and retries, not thousands of transient progress rows.
+        let detail=read ? result.components(separatedBy:.newlines).filter { row in
+            !row.isEmpty && row.range(of:"^addr: +[0-9]+( +cnt: +[0-9]+)? *$",options:.regularExpression)==nil
+        }.joined(separator:"\n") : result
+        log+="\n"+(stage.isEmpty ? args.joined(separator:" ") : stage)+L(" · salida ")+String(proc.terminationStatus)+"\n"+detail+"\n"
+        if read {try checkReadOutput(result,exit:proc.terminationStatus)}
         guard proc.terminationStatus==0 else {
             let lines=result.split(whereSeparator:\.isNewline).map(String.init)
             let cause=lines.last {line in
@@ -345,10 +500,19 @@ final class Writer {
             try? FileManager.default.removeItem(atPath:out.path+".toc")
         }
         let count=t.count+t.padding
+        if let space=try prepared.folder.resourceValues(forKeys:[.volumeAvailableCapacityKey]).volumeAvailableCapacity {
+            try require(space>count*(t.audio ? 2448:2048)+16_777_216,
+                "Falta espacio temporal en la Mac para verificar la pista. Liberá espacio y volvé a intentar.",
+                "Not enough temporary space on your Mac to verify the track. Free up space and try again.")
+        }
         var args=["sectors=\(t.lba)-\(t.lba+count)","f="+out.path,"retries=4"]
         if t.audio {args.append("-clone")}
-        let result=try run(args,true,L("Lectura de pista \(i+1)","Reading track \(i+1)"))
-        try require(!result.contains("not corrected") && !result.contains("could not be read correctly"),"Lectura incompleta de la pista \(i+1).","Incomplete read of track \(i+1).")
+        else if d.resume && !started {
+            // readcd seeks again after ten retries. Limit this to read-only recovery.
+            args[2]="retries=12"
+            args.append("speed=8")
+        }
+        try run(args,true,L("Lectura de pista \(i+1)","Reading track \(i+1)"))
         var actual:Data
         if t.audio {
             try require(try bytes(out)==count*2448,"La unidad no entregó todos los sectores de audio de la pista \(i+1).","The drive did not return all audio sectors of track \(i+1).")
@@ -362,31 +526,77 @@ final class Writer {
                 h.update(data:payload)
             }
             actual=Data(h.finalize())
-        } else {actual=try digest(out)}
+        } else {
+            try require(try bytes(out)==count*2048,"Lectura de datos incompleta. No se pudo verificar la pista.","Incomplete data read. The track could not be verified.")
+            actual=try digest(out)
+        }
         try require(actual==prepared.hashes[i],"La pista \(i+1) no coincide con la imagen seleccionada.","Track \(i+1) does not match the selected image.")
         trace(L("Pista \(i+1) · \(count) sectores verificados por SHA-256.","Track \(i+1) · \(count) sectors verified with SHA-256."))
+    }
+    // Diagnostic only. A matching sample never grants permission to resume.
+    func inspectSector(_ sector:Int) throws {
+        let t=prepared.plan.tracks[0]
+        stepLine=LocalLine("Comparar sector \(sector)","Compare sector \(sector)")
+        try require(d.resume && !t.audio && t.lba==0 && (0..<t.count).contains(sector),
+                    "Sector fuera de la primera pista de datos.","Sector outside the first data track.")
+        try validate()
+        let now=try waitDisc(false)
+        try checkSecond(now)
+        try require(now==d,"Cambió el disco antes de verificar.")
+        let out=prepared.folder.appendingPathComponent("sector.bin")
+        defer {try? FileManager.default.removeItem(at:out)}
+        let expected=try t.sector(sector)
+        cache.forget(d)
+        try releaseOptical(now)
+        try run(["sectors=\(sector)-\(sector+1)","f="+out.path,"retries=12","speed=8"],true,step)
+        let actual=try Data(contentsOf:out)
+        try require(actual.count==2048 && expected==actual,
+                    "El sector \(sector) no coincide. Revisá la imagen original.",
+                    "Sector \(sector) does not match. Check the original image.")
+        let after=try waitDisc(false)
+        try require(after==d,"Cambió el disco durante la comprobación.")
+        trace(L("Sector \(sector) · coinciden los 2048 bytes. Falta verificar la sesión completa.","Sector \(sector) · all 2048 bytes match. Full session verification still required."))
     }
     func inspect() throws {
         stepLine=LocalLine("Comprobar la primera sesión")
         try require(d.resume,"La primera sesión no está abierta para continuar.")
         try prepared.check(progress)
         try validate()
-        try prepareSecond(true)
+        cache.forget(d)
+        try prepareSecond(true,inspectOnly:true)
     }
-    func prepareSecond(_ resume:Bool) throws {
+    func prepareSecond(_ resume:Bool,inspectOnly:Bool=false) throws {
         stepLine=LocalLine(resume ? "Comprobar la primera sesión" : "Transición a sesión 2")
         progress(L("Confirmando la sesión abierta…"),-1)
         var now=try waitDisc(false)
         try checkSecond(now)
         if resume {
             try require(d.resume && now==d,"Cambió el disco antes de verificar.")
-            for i in prepared.plan.tracks.indices.dropLast() {
-                try releaseOptical(now)
-                progress(L("Verificando sesión 1 · pista \(i+1)","Verifying session 1 · track \(i+1)"),-1)
-                try compareTrack(i)
-                now=try waitDisc(false)
-                try checkSecond(now)
-                try require(now==d,"Cambió el disco durante la comprobación.")
+            if let proof=reuse,!inspectOnly {
+                try requireProof(proof,now)
+                trace(L("Se reutilizó la comprobación SHA-256 de la sesión 1. Mismo medio, pistas, posición y capacidad.",
+                        "Reused session 1 SHA-256 verification. Same medium, tracks, position and capacity."))
+                progress(L("Sesión 1 verificada · comprobando la unidad","Session 1 verified · checking drive"),-1)
+            } else {
+                for i in prepared.plan.tracks.indices.dropLast() {
+                    try releaseOptical(now)
+                    progress(L("Verificando sesión 1 · pista \(i+1)","Verifying session 1 · track \(i+1)"),-1)
+                    try compareTrack(i)
+                    now=try waitDisc(false)
+                    try checkSecond(now)
+                    try require(now==d,"Cambió el disco durante la comprobación.")
+                }
+                if inspectOnly {
+                    // readcd temporarily removes the IOMedia. Bind the proof to
+                    // the stable entry after the last track has been released.
+                    if let proof=cache.snapshot(now,prepared) {
+                        verifiedSession=proof
+                        let persisted=cache.save(proof,now)
+                        trace(persisted ? L("Verificación guardada para esta inserción.","Verification saved for this insertion.") :
+                            L("Verificación guardada en memoria.","Verification saved in memory."))
+                    } else {trace(L("Medio sin identificador estable. No se guardó la verificación.","No stable media ID. Verification was not saved."))}
+                    return
+                }
             }
         }
         log+=L("DiscRecording · inicio de la segunda sesión \(now.next)\n","DiscRecording · session 2 start \(now.next)\n")
@@ -440,7 +650,13 @@ final class Writer {
         let p=prepared.plan
         var common=["-v","speed=\(speed)","fs=16m","gracetime=3"]
         if d.resume {
-            try prepared.check(progress)
+            if let proof=reuse {
+                try requireProof(proof,d)
+                // Only track 2 is sent to the drive on resume. Its staged data
+                // must still match the fingerprint made when opening the image.
+                try require(try digest(prepared.files.last!)==prepared.hashes.last!,
+                            "La copia temporal cambió. Abrí la imagen otra vez.")
+            } else {try prepared.check(progress)}
             try validate()
             if d.burnfree {common.append("driveropts=burnfree")}
             try prepareSecond(true)
@@ -466,6 +682,13 @@ final class Writer {
             try run(common+first,false,L("Sesión 1"))
             try prepareSecond(false)
         }
+        if d.resume {
+            if let proof=reuse {
+                try validate()
+                try requireProof(proof,d)
+            }
+            cache.forget(d)
+        }
         stepLine=LocalLine("Sesión 2")
         started=true
         progress(L("Grabando sesión 2 de 2"),-1)
@@ -486,7 +709,9 @@ final class Writer {
         let toc=try run(["-toc"])
         let starts=match(toc,"track:\\s+\\d+\\s+lba:\\s+(\\d+)").compactMap(Int.init)
         try require(starts==p.tracks.map(\.lba),"Las posiciones leídas no coinciden con el plan.")
-        for (i,t) in p.tracks.enumerated() where !t.audio {
+        // A resumed burn already verified every track of session 1. Check
+        // the complete final TOC and read back only what this operation wrote.
+        for (i,t) in p.tracks.enumerated() where !t.audio && (!d.resume || t.session==2) {
             try releaseOptical(waitDisc(true))
             try compareTrack(i)
         }

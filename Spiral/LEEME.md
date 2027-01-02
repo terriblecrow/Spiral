@@ -1,4 +1,4 @@
-# Spiral 0.5.7 · Apple Silicon · macOS 27
+# Spiral 0.5.9 · Apple Silicon · macOS 27
 
 La ventana clásica reúne la imagen, la grabadora y las opciones de escritura. Dreamcast SelfBoot abre https://archive.org/download/DreamcastSelfBoot en tu navegador solo cuando hacés clic. Spiral no envía tu imagen a ese sitio ni descarga archivos automáticamente.
 
@@ -42,9 +42,15 @@ Para la primera sesión SAO, Spiral prepara un CUE privado de una sola pista MOD
 
 El dispositivo debe anunciar SAO y TAO en la consulta previa. Esta información por sí sola no garantiza que la combinación de grabadora y CD-R admita SAO multisesión. Si la posición, la longitud o la capacidad no coinciden después de la primera sesión, la app se detiene. Nunca se vuelve a grabar automáticamente la primera pista ni se fuerza el inicio de la segunda. Para un primer ensayo físico se recomienda activar Verificar datos al terminar.
 
+En ciertas compilaciones de datos la segunda sesión copia el descriptor del volumen de la primera. Si el volumen y su directorio raíz coinciden y ambas pistas tienen los dos sectores vacíos XA de cierre esperados, la sesión de arranque de 302 sectores aporta 300 bloques de datos. El cierre lo genera TAO. Las conversiones conservan los sectores originales.
+
 ## Recuperación y registro
 
-Si falla la transición, conservá el CD-R y la imagen original. Esperá a que la unidad informe una sesión completa y ampliable. Cuando aparezca Verificar sesión 1, usalo para releer las pistas sin escribir. Si coinciden los sectores, el inicio de la segunda sesión y la capacidad, se habilita Grabar sesión 2. Requiere confirmación y vuelve a revisar el disco. La verificación de recuperación es independiente de la verificación opcional al finalizar.
+Si falla la transición, conservá el CD-R y la imagen original. Esperá a que la unidad informe una sesión completa y ampliable. Cuando aparezca Verificar sesión 1, usalo para releer las pistas sin escribir. Si coinciden los sectores, el inicio de la segunda sesión y la capacidad, se habilita Grabar sesión 2. Requiere confirmación. Spiral guarda la verificación completa y comprueba la identidad física del medio, la imagen, el LBA y la capacidad sin releer la primera sesión. Si macOS no entrega un identificador, Verificar y grabar permite hacerlo en una sola operación con confirmación previa. La verificación de recuperación es independiente de la verificación opcional al finalizar.
+
+En una sesión de datos abierta, Archivo → Comparar sector de la sesión 1… (⇧⌘R) permite comprobar un LBA contra los 2048 bytes de la imagen. Esta lectura puntual sirve para diagnosticar errores. Siempre se exige la comprobación completa para continuar. En la recuperación de datos se solicitan 8× y hasta 12 reintentos de lectura a la unidad. La velocidad de grabación se elige por separado.
+
+Si readcd informa de un sector sin corregir, se bloquea la continuación para esa unidad hasta abrir la bandeja, detectar la ausencia de medio estable o insertar un CD-R virgen. Cambiar de imagen o velocidad y refrescar la lista no resuelven ese fallo. Un CD-R no permite sobrescribir los datos. Revisá la superficie del disco y probá su lectura en otra unidad si es posible. Al expulsar el disco o reiniciar macOS se requiere otra verificación. Si cerrás Spiral y volvés a abrir la misma imagen con el mismo medio todavía insertado, puede reutilizar la comprobación. Archivo → Volver a verificar la sesión 1 permite forzar otra lectura. La verificación final opcional de una recuperación comprueba la tabla de pistas completa y los datos nuevos de la sesión 2.
 
 Se admite una pista de datos XA o una sesión de audio. En audio, readcd debe entregar todos los sectores en modo de lectura completa con subcanales. Se comparan los 2352 bytes principales de cada sector con la imagen. Una pista de silencio puede ser idéntica entre juegos, por lo que tenés que elegir el archivo original. Una sesión incompleta, un desplazamiento de lectura del audio, una unidad sin lectura compatible o cualquier discrepancia bloquean la continuación. No se intenta reparar una escritura interrumpida a mitad de pista.
 

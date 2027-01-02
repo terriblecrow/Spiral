@@ -146,12 +146,12 @@ struct MainView:View {
             imageArea
             SectionBand(title:L("3   Revisá la grabadora y el disco"),tag:"CD-R")
             hardware
-            SectionBand(title:m.drive?.resume==true ? L("4   Verificá la sesión 1 antes de continuar") : L("4   Grabá el disco"),tag:m.drive?.resume==true ? L("RECUPERACIÓN") : "SPIRAL  0.5.7")
+            SectionBand(title:m.blocked != nil ? L("4   Revisá el CD-R","4   Check the CD-R") : m.checked ? L("4   Completá la sesión 2","4   Complete session 2") : m.singlePass ? L("4   Verificá y continuá","4   Verify and resume") : m.drive?.resume==true ? L("4   Verificá la sesión 1 antes de continuar") : L("4   Grabá el disco"),tag:m.drive?.resume==true ? L("RECUPERACIÓN") : "SPIRAL  0.5.9")
             footer
             CrowCredit(english:$english,busy:m.busy)
         }.frame(width:714).background(ice).foregroundStyle(ink).tint(ocean).preferredColorScheme(.light)
         .environment(\.locale,Locale(identifier:english ? "en_US":"es_AR"))
-        .onAppear{m.refresh()}.onReceive(clock){_ in m.refresh()}
+        .onAppear{m.refresh()}.onReceive(clock){_ in m.refresh()}.onChange(of:m.selection){_,_ in m.refresh()}
         .sheet(isPresented:$m.showCovers){CoverSheet(c:m.covers,m:m)}
         .sheet(isPresented:$m.showLog) {VStack(alignment:.trailing){
             ScrollView {Text(m.log).font(.system(size:11,design:.monospaced)).textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading)}
@@ -271,7 +271,8 @@ struct MainView:View {
             }
             Divider()
             HStack {
-                Toggle(L("Verificar datos al terminar"),isOn:$m.verify).help(L("Relee las pistas de datos grabadas y comprueba su integridad."))
+                Toggle(m.drive?.resume==true ? L("Verificar sesión 2 al terminar","Verify session 2 after burning") : L("Verificar datos al terminar"),isOn:$m.verify)
+                    .help(m.drive?.resume==true ? L("Comprueba el índice final y los datos recién grabados de la sesión 2.","Check the final table of contents and the newly written session 2 data.") : L("Relee las pistas de datos grabadas y comprueba su integridad."))
                 Spacer()
                 Toggle(L("Expulsar al finalizar"),isOn:$m.eject).help(L("Solo expulsa al completar la grabación y la verificación elegida."))
             }.toggleStyle(.checkbox)
@@ -279,12 +280,14 @@ struct MainView:View {
     }
     var footer:some View {
         HStack(spacing:14) {
-            MemoryUnit(warning:!m.error.isEmpty)
+            MemoryUnit(warning:m.blocked != nil || !m.error.isEmpty)
             VStack(alignment:.leading,spacing:5) {
                 if m.openingTray {Text(L("Abriendo la bandeja…"))}
                 else if m.busy {
                     if m.fraction>=0 {ProgressView(value:min(1,m.fraction)).tint(ocean)}
                     Text(m.note).font(.callout).lineLimit(2).truncationMode(.middle)
+                } else if let stop=m.blocked {
+                    Text(stop.current).font(.callout).foregroundStyle(Color(red:0.65,green:0.09,blue:0.02)).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
                 } else if !m.error.isEmpty {
                     ScrollView {Text(m.error).foregroundStyle(Color(red:0.65,green:0.09,blue:0.02)).textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading)}.frame(height:46)
                 }
@@ -293,13 +296,16 @@ struct MainView:View {
                 else if m.done {Text(m.completionLine.current).foregroundStyle(green)}
                 else if m.document != nil && m.prep==nil {Text(m.document?.isGD==true ? L("GD-ROM · Solo conversión de archivo.") : L("Disponible para convertir.")).foregroundStyle(ink)}
                 else if let e=m.problem {Text(e)}
-                else if m.drive?.resume==true {Text(m.checked==m.drive ? L("Sesión 1 comprobada. Solo se grabará la segunda.") : L("Comprobá la primera sesión sin escribir en el disco."))}
+                else if m.drive?.resume==true,let sample=m.sampleLine {Text(sample.current)}
+                else if m.drive?.resume==true {Text(m.sessionHint)}
                 else {Text(m.prep==nil ? L("Elegí una imagen para analizarla sin grabar.") : L("Lista para grabar a \(m.rate)×.","Ready to burn at \(m.rate)×.")).foregroundStyle(m.prep==nil ? ink : green)}
                 if !m.busy && m.drive?.resume==true && !m.error.isEmpty,let reason=m.problem {Text(reason).font(.caption)}
                 if !m.log.isEmpty {Button(L("Ver registro")){m.showLog=true}.buttonStyle(.link)}
             }.frame(maxWidth:.infinity,alignment:.leading)
             Button {m.confirm()} label:{
-                if m.drive?.resume==true && m.checked != m.drive {Label(L("Verificar sesión 1"),systemImage:"checkmark.shield")}
+                if m.blocked != nil {Label(L("Bloqueado","Blocked"),systemImage:"lock.fill")}
+                else if m.drive?.resume==true && m.singlePass {Label(L("Verificar y grabar…","Verify and burn…"),systemImage:"checkmark.shield")}
+                else if m.drive?.resume==true && !m.checked {Label(L("Verificar sesión 1"),systemImage:"checkmark.shield")}
                 else {Label(m.drive?.resume==true ? L("Grabar sesión 2") : L("Grabar CD-R"),systemImage:"flame.fill")}
             }
                 .buttonStyle(ClassicButton(primary:true)).disabled(m.busy || m.prep==nil || m.done || m.problem != nil)

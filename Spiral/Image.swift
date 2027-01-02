@@ -182,14 +182,27 @@ func cue(_ u:URL) throws -> [Track] {
 // Some images include the two closing sectors as empty XA Form 2 frames.
 // The final TAO write supplies two run-out sectors itself. Only omit the
 // canonical pair beyond a complete ISO volume, never a frame within it.
-private func hasXAClosingPair(_ track:Track, pvd:Data) throws -> Bool {
+private func hasXAClosingPair(_ track:Track, pvd:Data, mirroredFirst:Track?=nil) throws -> Bool {
     guard track.count>=302, track.mode==2, [2336,2352].contains(track.size),
           pvd.starts(with:[1,67,68,48,48,49,1]),
           pvd[128..<132].elementsEqual([0,8,8,0]) else {return false}
     let n=track.count-2
+    // A 300-block boot session may repeat session 1's volume descriptor.
+    // Accept it only when the original volume, its root and BOTH tails agree.
+    let volume=(0..<4).reduce(0){$0 | Int(pvd[80+$1])<<(8*$1)}
     for j in 0..<4 {
-        let b=UInt8(truncatingIfNeeded:n>>(8*j))
+        let b=UInt8(truncatingIfNeeded:volume>>(8*j))
         guard pvd[80+j]==b,pvd[87-j]==b else {return false}
+    }
+    if volume != n {
+        guard n==300, let first=mirroredFirst, first.mode==2, first.lba==0,
+              volume==first.count-2, volume>n,
+              try first.sector(16)==pvd, try hasXAClosingPair(first,pvd:pvd) else {return false}
+        let root=(0..<4).reduce(0){$0 | Int(pvd[158+$1])<<(8*$1)}
+        guard root>=17,root<volume else {return false}
+        let dir=try first.sector(root)
+        guard dir[0]>=34,dir[2...9].elementsEqual(pvd[158...165]),dir[25]&2 != 0,
+              dir[32]==1,dir[33]==0 else {return false}
     }
     let f=try FileHandle(forReadingFrom:track.url)
     defer {try? f.close()}
@@ -222,7 +235,10 @@ struct Plan {
         let boot=try last.sector(0),pvd=try last.sector(16)
         try require(boot.starts(with:"SEGA SEGAKATANA".utf8) && pvd[1...5].elementsEqual("CD001".utf8),"Falta el arranque de Dreamcast o el volumen ISO 9660.")
         let name=String(decoding:boot[128..<256].prefix(while:{$0 != 0}),as:UTF8.self).trimmingCharacters(in:.whitespacesAndNewlines)
-        title=name.isEmpty ? u.deletingPathExtension().lastPathComponent : name
+        // Homebrew compilation discs sometimes retain the mastering tool or
+        // donor disc title in IP.BIN. Don't show that as the selected game.
+        let genericTitle=["BOOTDREAMS","DREAMON 1"].contains(name.uppercased()) && !ts[0].audio
+        title=name.isEmpty || genericTitle ? u.deletingPathExtension().lastPathComponent : name
         var prior=0
         for i in 0..<(ts.count-1) {
             if i>0 {prior+=ts[i].gap}
@@ -252,7 +268,8 @@ struct Plan {
         ts[ts.count-1].session=2
         ts[ts.count-1].lba=expected
         original=ts
-        if try hasXAClosingPair(last,pvd:pvd) {
+        let mirroredFirst=ts.count==2 && expected==predicted ? ts[0] : nil
+        if try hasXAClosingPair(last,pvd:pvd,mirroredFirst:mirroredFirst) {
             ts[ts.count-1].count-=2
         }
         var needsSAO=false

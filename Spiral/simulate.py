@@ -1,15 +1,26 @@
 from pathlib import Path
 import subprocess
 s=Path('Engine.swift').read_text()
+s=s.replace("var cache=VerificationCache.shared","var cache=VerificationCache(folder:nil,identify:{_ in MediumIdentity(boot:\"test\",entry:1)})")
 s=s[:s.index('    @discardableResult func run')] + '''
     var commands=[[String]]()
-    var wrong=false,corrupt=false,absent=false,failEject=false,noSAO=false
+    var badSector=false,wrong=false,corrupt=false,absent=false,failEject=false,noSAO=false
     @discardableResult func run(_ args:[String],_ read:Bool=false,_ stage:String="") throws ->String {
         commands.append(args)
         if args==["-atip"] {return "Fake ATIP start of lead out BURNFREE\\nSupported modes: TAO PACKET "+(noSAO ? "SAO/R96R":"SAO SAO/R96R")}
         if args==["-msinfo"] {return "0,"+String(prepared.plan.second+(wrong ? 1 : 0))+"\\n"}
         if args==["-toc"] {return prepared.plan.tracks.enumerated().map{"track:  "+String($0.offset+1)+" lba:    "+String($0.element.lba)}.joined(separator:"\\n")}
         if read {
+            if badSector {try checkReadOutput("readcd: Input/output error. Error on sector 279232 not corrected. Total of 1 errors.",exit:254)}
+            if args[1].hasSuffix("/sector.bin") {
+                let range=args[0].dropFirst(8).split(separator:"-").compactMap{Int($0)}
+                let t=prepared.plan.tracks[0]
+                precondition(range.count==2 && range[1]==range[0]+1 && range[1]<=t.count)
+                let output=URL(fileURLWithPath:String(args[1].dropFirst(2)))
+                let bytes=try t.sector(range[0])
+                try (corrupt ? Data(count:1) : bytes).write(to:output)
+                return ""
+            }
             let i = prepared.plan.tracks.firstIndex{args[0].hasPrefix("sectors="+String($0.lba)+"-")}!
             let out=URL(fileURLWithPath:String(args[1].dropFirst(2)))
             if args.contains("-clone") {

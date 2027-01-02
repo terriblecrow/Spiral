@@ -53,12 +53,43 @@ import Foundation
             for pos in [p+80,p+87,p+128,300*size+x+2,300*size+x+7,301*size-5,302*size-1,200*size+x+6] {
                 var broken=data;broken[pos]^=1
                 do {_=try prepare(broken);fatalError("Unexpected acceptance at \(pos)")}
-                catch let e as Problem {precondition(e.message.contains("Sector XA incompatible"))}
+                catch let e as Problem {precondition(e.line.es.contains("Sector XA incompatible"))}
             }
             var inside=data
             inside[100*size+x+2]=32;inside[100*size+x+6]=32
             do {_=try prepare(inside);fatalError("Internal Form 2 was accepted")}
-            catch let e as Problem {precondition(e.message.contains("sector 100."))}
+            catch let e as Problem {precondition(e.line.es.contains("sector 100."))}
+            // Mirrored ISO in a short boot session. Preserve all 304+302
+            // frames for conversion while removing only the two proven tails.
+            var mirror=data
+            mirror.replaceSubrange(p+80..<p+88,with:[46,1,0,0,0,0,1,46])
+            mirror.replaceSubrange(p+158..<p+166,with:[20,0,0,0,0,0,0,20])
+            var first=mirror
+            first.insert(contentsOf:Data(count:2*size),at:300*size)
+            if x==16 {for i in 300...301 {first[i*size+15]=2}}
+            let root=20*size+x+8
+            first[root]=34;first[root+25]=2;first[root+32]=1
+            first.replaceSubrange(root+2..<root+10,with:mirror[p+158..<p+166])
+            let two=cue.replacingOccurrences(of:"01 AUDIO",with:"01 MODE2/\(size)").replacingOccurrences(of:"11700",with:"11704")
+            try Data(two.utf8).write(to:cueURL)
+            let a=dir.appendingPathComponent("a.bin")
+            try first.write(to:a)
+            let valid=try prepare(mirror)
+            precondition(valid.plan.original.map{$0.count}==[304,302])
+            precondition(valid.plan.tracks.map{$0.count}==[302,300] && valid.plan.second==11704)
+            for pos in [p+40,p+87,root+2,root+25,root+32,304*size-1,302*size+x+8] {
+                var damaged=first;damaged[pos]^=(pos==root+25 ? 2 : 1)
+                try damaged.write(to:a)
+                do {_=try prepare(mirror);fatalError("Invalid first volume at \(pos)")}
+                catch let e as Problem {precondition(e.line.es.contains("Sector XA incompatible"))}
+            }
+            try first.write(to:a)
+            for pos in [p+80,p+87,p+129,300*size+x+2,301*size+x+8,302*size-1] {
+                var damaged=mirror;damaged[pos]^=1
+                do {_=try prepare(damaged);fatalError("Invalid mirrored tail at \(pos)")}
+                catch let e as Problem {precondition(e.line.es.contains("Sector XA incompatible"))}
+            }
+            try Data(count:300*2352).write(to:a)
             print("OK · MODE2/\(size) · cierre XA, conservación del último dato y rechazo de sectores incompatibles")
         }
     }

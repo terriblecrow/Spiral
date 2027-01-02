@@ -3,8 +3,9 @@
 **Por ahora, Spiral solo funciona en Mac. · Spiral is currently Mac-only.**  
 Apple Silicon (arm64) · macOS 27+ · Español / English
 
-**[Descargar Spiral 0.5.7 · Download for Mac (DMG, 4.3 MB)](https://github.com/terriblecrow/Spiral/releases/download/v0.5.7/Spiral-0.5.7.dmg)**  
-[Compilar](#compilar-en-mac) · [Build](#build-on-mac) · [Código / Source](Spiral/) · [Capturas / Screenshots](screenshots/) · [Releases](https://github.com/terriblecrow/Spiral/releases)
+**[Descargar Spiral 0.5.9 · Download for Mac (DMG, 4.4 MB)](https://github.com/terriblecrow/Spiral/releases/download/v0.5.9/Spiral-0.5.9.dmg)**
+
+[SHA-256 del DMG](https://github.com/terriblecrow/Spiral/releases/download/v0.5.9/Spiral-0.5.9.dmg.sha256) · [Código fuente / Source ZIP](https://github.com/terriblecrow/Spiral/releases/download/v0.5.9/Spiral-0.5.9-Source.zip) · [Compilar](#compilar-en-mac) · [Build](#build-on-mac) · [Código / Source](Spiral/) · [Capturas / Screenshots](screenshots/) · [Releases](https://github.com/terriblecrow/Spiral/releases)
 
 ![Spiral para Mac con las opciones de imagen, grabación y verificación](screenshots/spiral.png)
 
@@ -17,7 +18,20 @@ Spiral es una app nativa para Mac que permite grabar imágenes de Dreamcast comp
 3. Para grabar, conectá una grabadora de CD, insertá un CD-R virgen y revisá la velocidad. Podés activar la verificación de datos y la expulsión al terminar.
 4. Confirmá la grabación y mantené la Mac activa hasta que finalice.
 
-**Conversión y recuperación.** Podés convertir entre CUE + BIN y CDI sin usar la grabadora. Un GD-ROM convertido para archivo conserva sus pistas y sigue sin ser grabable en CD-R. Si la primera sesión quedó abierta, Spiral comprueba si es posible continuar con la segunda.
+### Recuperar un CD-R sin repetir la verificación
+
+Si la grabación se interrumpió **entre sesiones**, conservá el CD-R y abrí la imagen original. La primera sesión debe estar completa y el disco debe admitir otra sesión.
+
+1. Pulsá **Verificar sesión 1**. Spiral lee las pistas y compara sus huellas SHA-256 con la imagen. Si encuentra un sector que sigue ilegible tras los reintentos, bloquea la continuación.
+2. Cuando aparezca **Grabar sesión 2**, confirmá para completar ese mismo CD-R. Spiral reutiliza el resultado guardado y comprueba la identidad del medio, el sector de inicio y el espacio disponible. Si activaste la verificación final, comprueba el índice y los datos nuevos de la segunda sesión.
+
+**¿Cerraste Spiral?** Si el disco sigue en la misma unidad, al abrir la misma imagen Spiral puede recuperar la verificación guardada. Expulsar el disco, cambiar de imagen, reiniciar la Mac o perder el resultado guardado puede exigir una lectura nueva. Para repetirla a mano, usá **Archivo → Volver a verificar la sesión 1…**.
+
+Si macOS no identifica el medio de forma estable, **Verificar y grabar…** permite confirmar una sola operación. Spiral lee la primera sesión una vez y continúa automáticamente si todos los controles pasan. Un CD-R no se puede sobrescribir ni reparar a mitad de pista.
+
+### Conversión y carátulas
+
+Podés convertir entre CUE + BIN y CDI sin grabadora. Un GD-ROM convertido para archivo conserva sus pistas y sigue sin ser grabable en CD-R.
 
 **Carátulas.** Buscá por título o región y prepará una o dos etiquetas de disco, o la tapa, la contratapa y los lomos de la caja. Para mantener las medidas, imprimí el PDF al 100 % en A4.
 
@@ -47,7 +61,20 @@ Spiral is a native Mac app for burning compatible Dreamcast images to CD-R, conv
 3. Connect a CD burner, insert a blank CD-R and check the speed. Data verification and automatic ejection are optional.
 4. Confirm the burn and keep your Mac awake until it finishes.
 
-**Conversion and recovery.** Convert between CUE + BIN and CDI without a burner. Archiving a GD-ROM preserves its tracks but does not make it burnable to CD-R. If the first session remains open, Spiral checks whether the second session can be resumed.
+### Resume a CD-R without verifying twice
+
+If burning stopped **between sessions**, keep the CD-R and open the original image. The first session must be complete and the disc must still be appendable.
+
+1. Select **Verify session 1**. Spiral reads the tracks and compares their SHA-256 hashes with the image. If a sector remains unreadable after retries, Spiral blocks recovery.
+2. When **Burn session 2** appears, confirm to finish the same CD-R. Spiral reuses the saved result and checks the disc identity, next writable address and available space. Optional final verification checks the table of contents and the newly written session 2 data.
+
+**Closed Spiral?** Leave the disc in the same drive and reopen the same image. Spiral can reuse the saved check. Ejecting the disc, switching images, restarting your Mac or losing the saved result may require a fresh read. To request one manually, choose **File → Verify session 1 again…**.
+
+If macOS cannot provide a stable disc ID, **Verify and burn…** combines both steps under one confirmation. Spiral reads the first session once and continues automatically if all checks pass. A CD-R cannot be overwritten or repaired midway through a track.
+
+### Conversion and artwork
+
+Convert between CUE + BIN and CDI without a burner. Archiving a GD-ROM preserves its tracks but does not make it burnable to CD-R.
 
 **Artwork.** Search by title or region. Print one or two disc labels or a jewel case insert with front, back and spines. Print the PDF on A4 at 100% to preserve the dimensions.
 
@@ -71,7 +98,7 @@ The repository includes the [arm64 cdrtools dependencies](Spiral/bin/). To test 
 ```sh
 /usr/bin/python3 cases.py
 /usr/bin/python3 simulate.py
-./sim cases/multi.cue cases/sao2352.cue
+./sim cases/multi.cue cases/data.cue cases/sao2352.cue
 ```
 
 ## Capturas / Screenshots
